@@ -29,7 +29,22 @@ data class ConversationConfig(
     val sshConnectionIds: Set<Uuid> = emptySet(),
 )
 
-// 内置搜索是模型的开关，不在助手上，由调用方另行填入
+/** 会话当前的 SSH 授权连接：纯会话级，新会话默认全部不勾选，不随助手跨会话传递。 */
+val Conversation.sshConnectionIds: Set<Uuid>
+    get() = config?.sshConnectionIds ?: draftSshConnectionIds
+
+/** 更新会话的 SSH 授权连接，始终留在当前会话（未落库保存在草稿里，已落库写入会话配置）。 */
+fun Conversation.withSshConnectionIds(ids: Set<Uuid>): Conversation {
+    val currentConfig = config
+    return if (currentConfig == null) {
+        if (draftSshConnectionIds == ids) this else copy(draftSshConnectionIds = ids)
+    } else {
+        if (currentConfig.sshConnectionIds == ids) this else copy(config = currentConfig.copy(sshConnectionIds = ids))
+    }
+}
+
+// 内置搜索是模型的开关，不在助手上，由调用方另行填入；
+// SSH 授权为纯会话级，绝不从助手继承，同样由调用方按会话填入
 private fun Assistant.toConversationConfig() = ConversationConfig(
     chatModelId = chatModelId,
     reasoningLevel = reasoningLevel,
@@ -37,7 +52,7 @@ private fun Assistant.toConversationConfig() = ConversationConfig(
     mcpServers = mcpServers,
     workspaceId = workspaceId,
     enabledSkills = enabledSkills,
-    sshConnectionIds = sshConnectionIds,
+    sshConnectionIds = emptySet(),
 )
 
 private fun Assistant.withConversationConfig(config: ConversationConfig) = copy(
@@ -50,9 +65,14 @@ private fun Assistant.withConversationConfig(config: ConversationConfig) = copy(
     sshConnectionIds = config.sshConnectionIds,
 )
 
-/** 会话视角下的助手：会话开始后，会话持有的字段覆盖助手自身的值。 */
+/** 会话视角下的助手：会话开始后，会话持有的字段覆盖助手自身的值；SSH 授权始终按当前会话取值。 */
 fun Assistant.withConversation(conversation: Conversation): Assistant {
-    val config = conversation.config ?: return this
+    val config = conversation.config
+        ?: return if (sshConnectionIds == conversation.draftSshConnectionIds) {
+            this
+        } else {
+            copy(sshConnectionIds = conversation.draftSshConnectionIds)
+        }
     return withConversationConfig(config).copy(
         modeInjectionIds = conversation.modeInjectionIds,
         lorebookIds = conversation.lorebookIds,
@@ -64,7 +84,11 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
     val previous = settings.getAssistantOf(this)
     val config = config
     val conversation = if (config == null) {
-        this
+        if (updated.sshConnectionIds == draftSshConnectionIds) {
+            this
+        } else {
+            copy(draftSshConnectionIds = updated.sshConnectionIds)
+        }
     } else {
         copy(
             config = updated.toConversationConfig().copy(
@@ -73,7 +97,8 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
                 } else {
                     // 内置搜索是模型自身的能力，换模型后跟随新模型的开关
                     settings.findModelById(updated.chatModelId)?.tools?.contains(BuiltInTools.Search) == true
-                }
+                },
+                sshConnectionIds = updated.sshConnectionIds,
             ),
             modeInjectionIds = updated.modeInjectionIds,
             lorebookIds = updated.lorebookIds,
@@ -83,10 +108,10 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
     return if (updated.workspaceId != previous.workspaceId) conversation.copy(workspaceCwd = null) else conversation
 }
 
-/** 聊天页改动助手后写回助手设置的部分：会话持有的字段保持 [stored] 的原值。 */
+/** 聊天页改动助手后写回助手设置的部分：会话持有的字段保持 [stored] 的原值，SSH 授权永不写回助手。 */
 fun Assistant.withoutConversationFields(conversation: Conversation, stored: Assistant): Assistant =
     if (conversation.config == null) {
-        this
+        if (sshConnectionIds.isEmpty()) this else copy(sshConnectionIds = emptySet())
     } else {
         withConversationConfig(stored.toConversationConfig()).copy(
             modeInjectionIds = stored.modeInjectionIds,
@@ -136,7 +161,12 @@ fun Conversation.bindConfig(settings: Settings): Conversation {
     }
     val assistant = settings.getAssistantOf(this)
     return copy(
-        config = assistant.toConversationConfig().copy(chatModelId = model?.id, builtInSearch = builtInSearch),
+        config = assistant.toConversationConfig().copy(
+            chatModelId = model?.id,
+            builtInSearch = builtInSearch,
+            sshConnectionIds = draftSshConnectionIds,
+        ),
+        draftSshConnectionIds = emptySet(),
         // 旧版本允许会话单独绑定注入，这类会话保留自己的绑定
         modeInjectionIds = modeInjectionIds.ifEmpty { assistant.modeInjectionIds },
         lorebookIds = lorebookIds.ifEmpty { assistant.lorebookIds },

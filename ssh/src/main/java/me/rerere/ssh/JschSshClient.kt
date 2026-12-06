@@ -7,6 +7,7 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Logger
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -74,9 +75,10 @@ class JschSshClient(
         username: String,
         auth: SshAuth,
         expectedFingerprint: String,
+        expectedKeyType: String? = null,
     ): Unit = slots.withPermit {
         runInterruptible(dispatcher) {
-            val session = authenticatedSession(host, port, username, auth, expectedFingerprint)
+            val session = authenticatedSession(host, port, username, auth, expectedFingerprint, expectedKeyType)
             runCatching { session.disconnect() }
         }
     }
@@ -90,6 +92,7 @@ class JschSshClient(
         command: String,
         cwd: String? = null,
         timeoutSeconds: Int = DEFAULT_COMMAND_TIMEOUT_SECONDS,
+        expectedKeyType: String? = null,
     ): SshCommandResult {
         require(timeoutSeconds in 1..MAX_COMMAND_TIMEOUT_SECONDS) {
             "timeoutSeconds must be within 1..$MAX_COMMAND_TIMEOUT_SECONDS"
@@ -100,7 +103,7 @@ class JschSshClient(
         }
         return slots.withPermit {
             val session = runInterruptible(dispatcher) {
-                authenticatedSession(host, port, username, auth, expectedFingerprint)
+                authenticatedSession(host, port, username, auth, expectedFingerprint, expectedKeyType)
             }
             try {
                 runExec(session, command, cwd, timeoutSeconds)
@@ -119,15 +122,22 @@ class JschSshClient(
         val stdoutBuf = BoundedOutputBuffer(MAX_STREAM_CHARS)
         val stderrBuf = BoundedOutputBuffer(MAX_STREAM_CHARS)
         val channel = runInterruptible(dispatcher) { session.openChannel("exec") as ChannelExec }
+        var stdoutStream: java.io.InputStream? = null
+        var stderrStream: java.io.InputStream? = null
+        var stdoutReader: kotlinx.coroutines.Deferred<Unit>? = null
+        var stderrReader: kotlinx.coroutines.Deferred<Unit>? = null
         try {
             channel.setCommand(buildRemoteCommand(command, cwd))
             channel.setPty(false)
             channel.setAgentForwarding(false)
             channel.setXForwarding(false)
-            channel.setInputStream(null)
 
-            val stdoutReader = async(dispatcher) { drainStream(channel.inputStream, stdoutBuf) }
-            val stderrReader = async(dispatcher) { drainStream(channel.errStream, stderrBuf) }
+            // 输入流必须在 connect 之前同步获取，否则快命令的输出会在管道初始化前被 JSch 静默丢弃
+            val streams = runInterruptible(dispatcher) {
+                channel.inputStream to channel.errStream
+            }
+            stdoutStream = streams.first
+            stderrStream = streams.second
 
             runInterruptible(dispatcher) {
                 try {
@@ -138,9 +148,27 @@ class JschSshClient(
                 }
             }
 
+            // 没有 stdin 时立即发送 EOF，避免读标准输入的命令一直挂起到超时
+            runInterruptible(dispatcher) {
+                runCatching { channel.outputStream.close() }
+            }
+
+            val outStream = stdoutStream
+            val errStream = stderrStream
+            stdoutReader = async(dispatcher) { drainStream(outStream, stdoutBuf) }
+            stderrReader = async(dispatcher) { drainStream(errStream, stderrBuf) }
+
             val exitCode = awaitExit(channel, timeoutSeconds, session)
-            stdoutReader.await()
-            stderrReader.await()
+            if (exitCode == null) {
+                // 超时必须先断开 channel 再排空读协程，避免读流永久阻塞
+                runCatching { channel.disconnect() }
+            }
+            withTimeoutOrNull(STREAM_DRAIN_GRACE_MS) {
+                stdoutReader.await()
+                stderrReader.await()
+            }
+            stdoutReader.cancel()
+            stderrReader.cancel()
 
             when {
                 exitCode == null -> SshCommandResult(
@@ -172,6 +200,11 @@ class JschSshClient(
             throw e
         } catch (e: Throwable) {
             if (!currentCoroutineContext().isActive) throw e
+            runCatching { channel.disconnect() }
+            withTimeoutOrNull(STREAM_DRAIN_GRACE_MS) {
+                stdoutReader?.await()
+                stderrReader?.await()
+            }
             SshCommandResult(
                 exitCode = null,
                 stdout = stdoutBuf.finish(),
@@ -182,6 +215,10 @@ class JschSshClient(
             )
         } finally {
             runCatching { channel.disconnect() }
+            stdoutReader?.cancel()
+            stderrReader?.cancel()
+            runCatching { stdoutStream?.close() }
+            runCatching { stderrStream?.close() }
         }
     }
 
@@ -193,7 +230,7 @@ class JschSshClient(
         if (cwd.isNullOrEmpty()) {
             command
         } else {
-            "cd ${quotePosixPath(cwd)} && {\n$command\n}"
+            "cd ${formatRemoteCdTarget(cwd)} && {\n$command\n}"
         }
 
     private fun authenticatedSession(
@@ -202,8 +239,13 @@ class JschSshClient(
         username: String,
         auth: SshAuth,
         expectedFingerprint: String,
+        expectedKeyType: String? = null,
     ): Session {
         val (jsch, session) = newSession(host = host, port = port, username = username)
+        val preferredHostKey = preferredHostKeyAlgorithms(expectedKeyType, JSch.getConfig("server_host_key").orEmpty())
+        if (preferredHostKey.isNotEmpty()) {
+            session.setConfig("server_host_key", preferredHostKey)
+        }
         session.setHostKeyRepository(PinningHostKeyRepository(expectedFingerprint))
         applyAuth(jsch, session, auth)
         try {
@@ -250,25 +292,33 @@ class JschSshClient(
     private fun applyAuth(jsch: JSch, session: Session, auth: SshAuth) {
         when (auth) {
             is SshAuth.Password -> {
-                session.setConfig("PreferredAuthentications", "password")
+                session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
                 session.setPassword(auth.password.toByteArray(Charsets.UTF_8))
-                session.setUserInfo(object : UserInfo {
+                session.setUserInfo(object : UserInfo, UIKeyboardInteractive {
                     override fun getPassphrase(): String? = null
                     override fun getPassword(): String = auth.password
                     override fun promptPassword(message: String?): Boolean = true
                     override fun promptPassphrase(message: String?): Boolean = false
                     override fun promptYesNo(message: String?): Boolean = false
                     override fun showMessage(message: String?) {}
+                    override fun promptKeyboardInteractive(
+                        destination: String?,
+                        name: String?,
+                        instruction: String?,
+                        prompt: Array<out String>?,
+                        echo: BooleanArray?,
+                    ): Array<String> = Array(prompt?.size ?: 0) { auth.password }
                 })
             }
             is SshAuth.PrivateKey -> {
                 session.setConfig("PreferredAuthentications", "publickey")
                 try {
+                    val normalizedKey = auth.privateKey.trim().replace("\r\n", "\n") + "\n"
                     jsch.addIdentity(
                         "ssh-connection-key",
-                        auth.privateKey.toByteArray(Charsets.UTF_8),
+                        normalizedKey.toByteArray(Charsets.UTF_8),
                         null,
-                        auth.passphrase?.toByteArray(Charsets.UTF_8),
+                        auth.passphrase?.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8),
                     )
                 } catch (e: JSchException) {
                     throw SshAuthException("private key could not be loaded")
@@ -363,6 +413,7 @@ class JschSshClient(
         const val MAX_STREAM_CHARS = 20 * 1024
         private const val READ_CHUNK = 8 * 1024
         private const val POLL_MS = 50L
+        private const val STREAM_DRAIN_GRACE_MS = 1_000L
         private const val PROBE_USERNAME = "ssh-probe"
     }
 }

@@ -112,6 +112,7 @@ internal fun FilesPicker(
     mcpManager: McpManager,
     onCompressContext: (additionalPrompt: String, keepRecentMessages: Int) -> Unit,
     onUpdateAssistant: (Assistant) -> Unit,
+    onToggleSshConnection: (Uuid, Boolean, Set<Uuid>?) -> Unit,
     onUpdateWorkspaceCwd: (String?) -> Unit,
     onUpdateSearchMode: (SearchMode) -> Unit,
     onUpdateSearchService: (Int) -> Unit,
@@ -169,7 +170,7 @@ internal fun FilesPicker(
 
             FilesPickerPage.SSH -> SshPickerPage(
                 assistant = assistant,
-                onUpdateAssistant = onUpdateAssistant,
+                onToggleConnection = onToggleSshConnection,
                 onBack = { page = FilesPickerPage.MAIN },
                 onManage = {
                     onDismiss()

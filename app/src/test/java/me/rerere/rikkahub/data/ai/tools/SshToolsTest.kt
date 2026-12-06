@@ -16,8 +16,11 @@ import me.rerere.rikkahub.data.repository.SshFingerprintNotTrustedException
 import me.rerere.rikkahub.data.repository.SshRevisionMismatchException
 import me.rerere.rikkahub.data.ssh.SshConnectionInfo
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.ssh.SshAuthException
 import me.rerere.ssh.SshAuthType
 import me.rerere.ssh.SshCommandResult
+import me.rerere.ssh.SshConnectException
+import me.rerere.ssh.SshHostKeyMismatchException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -235,6 +238,21 @@ class SshToolsTest {
 
         access.executeError = SshFingerprintNotTrustedException(connectionA.id.toString())
         assertTrue(tool.callFails(execArgs(connectionA.id, "rev-a1")).message!!.contains("not trusted"))
+
+        access.executeError = SshAuthException("auth failed for 10.0.0.1:22")
+        val authErr = tool.callFails(execArgs(connectionA.id, "rev-a1")).message!!
+        assertTrue(authErr.contains("authentication failed"))
+        assertFalse(authErr.contains("10.0.0.1"))
+
+        access.executeError = SshHostKeyMismatchException("mismatch for 10.0.0.1:22")
+        val mismatchErr = tool.callFails(execArgs(connectionA.id, "rev-a1")).message!!
+        assertTrue(mismatchErr.contains("host key mismatch"))
+        assertFalse(mismatchErr.contains("10.0.0.1"))
+
+        access.executeError = SshConnectException("cannot reach 10.0.0.1:22")
+        val connectErr = tool.callFails(execArgs(connectionA.id, "rev-a1")).message!!
+        assertTrue(connectErr.contains("cannot reach server"))
+        assertFalse(connectErr.contains("10.0.0.1"))
     }
 
     @Test
@@ -458,6 +476,19 @@ class SshToolsTest {
         assertEquals(
             setOf(connId),
             liveSshAuthorizedIds(conversation.id, { conversation }, { settings }),
+        )
+        // 未落库新会话只认草稿授权，不认旧助手里的 sshConnectionIds
+        val legacyAssistant = assistant.copy(sshConnectionIds = setOf(Uuid.random()))
+        val legacySettings = settings.copy(assistants = listOf(legacyAssistant))
+        val draftEmpty = me.rerere.rikkahub.data.model.Conversation(
+            assistantId = assistant.id,
+            messageNodes = emptyList(),
+        )
+        assertTrue(liveSshAuthorizedIds(draftEmpty.id, { draftEmpty }, { legacySettings }).isEmpty())
+        val draftWithConn = draftEmpty.copy(draftSshConnectionIds = setOf(connId))
+        assertEquals(
+            setOf(connId),
+            liveSshAuthorizedIds(draftWithConn.id, { draftWithConn }, { legacySettings }),
         )
         // 会话读不到 -> 关死
         assertTrue(liveSshAuthorizedIds(conversation.id, { null }, { settings }).isEmpty())

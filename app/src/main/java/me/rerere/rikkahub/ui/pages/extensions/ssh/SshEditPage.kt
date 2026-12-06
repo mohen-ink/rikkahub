@@ -632,6 +632,7 @@ private fun PastePrivateKeyButton(
     onPasted: (String) -> Unit,
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     FilledTonalButton(
         onClick = {
@@ -639,7 +640,7 @@ private fun PastePrivateKeyButton(
                 val text = clipboard.getClipEntry()?.clipData
                     ?.takeIf { it.itemCount > 0 }
                     ?.getItemAt(0)
-                    ?.coerceToText(null)
+                    ?.coerceToText(context)
                     ?.toString()
                     .orEmpty()
                 onPasted(text)

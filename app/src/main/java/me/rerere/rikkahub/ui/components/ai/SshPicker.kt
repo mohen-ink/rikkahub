@@ -33,6 +33,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.SshConnectionRepository
 import me.rerere.rikkahub.data.ssh.SshConnectionInfo
 import org.koin.compose.koinInject
+import kotlin.uuid.Uuid
 
 @Composable
 internal fun SshPickerListItem(
@@ -68,12 +69,13 @@ internal fun SshPickerListItem(
 @Composable
 internal fun SshPickerPage(
     assistant: Assistant,
-    onUpdateAssistant: (Assistant) -> Unit,
+    onToggleConnection: (Uuid, Boolean, Set<Uuid>?) -> Unit,
     onBack: () -> Unit,
     onManage: () -> Unit,
 ) {
     val repository = koinInject<SshConnectionRepository>()
     val connections by repository.listFlow().collectAsStateWithLifecycle(emptyList())
+    val connectionsLoaded by repository.isLoaded.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -92,7 +94,8 @@ internal fun SshPickerPage(
         SshPicker(
             assistant = assistant,
             connections = connections,
-            onUpdateAssistant = onUpdateAssistant,
+            connectionsLoaded = connectionsLoaded,
+            onToggleConnection = onToggleConnection,
             onManage = onManage,
             modifier = Modifier
                 .fillMaxWidth()
@@ -106,7 +109,8 @@ internal fun SshPickerPage(
 private fun SshPicker(
     assistant: Assistant,
     connections: List<SshConnectionInfo>,
-    onUpdateAssistant: (Assistant) -> Unit,
+    connectionsLoaded: Boolean,
+    onToggleConnection: (Uuid, Boolean, Set<Uuid>?) -> Unit,
     onManage: () -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -123,10 +127,7 @@ private fun SshPicker(
             SegmentedListItem(
                 checked = checked,
                 onCheckedChange = { newChecked ->
-                    val newIds = assistant.sshConnectionIds.toMutableSet()
-                    if (newChecked) newIds.add(connection.id) else newIds.remove(connection.id)
-                    newIds.retainAll(extantIds)
-                    onUpdateAssistant(assistant.copy(sshConnectionIds = newIds))
+                    onToggleConnection(connection.id, newChecked, extantIds.takeIf { connectionsLoaded })
                 },
                 shapes = ListItemDefaults.segmentedShapes(index = index, count = connections.size),
                 leadingContent = {

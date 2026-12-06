@@ -571,6 +571,7 @@ private fun ChatFilesPickerSheet(
             mcpManager = vm.mcpManager,
             onCompressContext = vm::handleCompressContext,
             onUpdateAssistant = vm::updateAssistant,
+            onToggleSshConnection = vm::toggleSshConnection,
             onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
             onUpdateSearchMode = { mode ->
                 vm.updateSearch(

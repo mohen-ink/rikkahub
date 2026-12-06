@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,20 +49,29 @@ class SshConnectionRepository(
     private val _connections = MutableStateFlow<List<SshConnectionInfo>>(emptyList())
     val connections: StateFlow<List<SshConnectionInfo>> = _connections
 
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
     // Serializes read+flow-publish pairs with mutations so a concurrent list()
     // can't publish a snapshot taken before an already-completed save/delete.
     private val flowMutex = Mutex()
 
     init {
         scope.launch {
-            runCatching { refreshFlow() }
-                .onFailure { Log.e(TAG, "failed to load SSH connections") }
+            try {
+                refreshFlow()
+            } catch (e: Exception) {
+                Log.e(TAG, "failed to load SSH connections")
+            } finally {
+                _isLoaded.value = true
+            }
         }
     }
 
     suspend fun list(): List<SshConnectionInfo> = flowMutex.withLock {
         val items = store.read().connections.map { it.toInfo() }.sortedBy { it.name.lowercase() }
         _connections.value = items
+        _isLoaded.value = true
         items
     }
 
@@ -153,6 +163,7 @@ class SshConnectionRepository(
             username = connection.username,
             auth = connection.toAuth(),
             expectedFingerprint = requireTrustedFingerprint(connection),
+            expectedKeyType = connection.trustedKeyType,
         )
     }
 
@@ -181,6 +192,7 @@ class SshConnectionRepository(
             username = connection.username,
             auth = connection.toAuth(),
             expectedFingerprint = requireTrustedFingerprint(connection),
+            expectedKeyType = connection.trustedKeyType,
             command = command,
             cwd = cwd,
             timeoutSeconds = timeoutSeconds,
@@ -251,6 +263,7 @@ class SshConnectionRepository(
         flowMutex.withLock {
             _connections.value =
                 store.read().connections.map { it.toInfo() }.sortedBy { it.name.lowercase() }
+            _isLoaded.value = true
         }
     }
 

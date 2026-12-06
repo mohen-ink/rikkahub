@@ -50,6 +50,7 @@ import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
+import me.rerere.rikkahub.data.ai.tools.SSH_EXEC_TOOL
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -74,9 +75,11 @@ import me.rerere.rikkahub.data.model.lastContextTokens
 import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.replaceUserRegexes
 import me.rerere.rikkahub.data.model.selectBranch
+import me.rerere.rikkahub.data.model.sshConnectionIds
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.data.model.withNodeFavorite
+import me.rerere.rikkahub.data.model.withSshConnectionIds
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.model.withoutConversationFields
@@ -880,11 +883,12 @@ class ChatService(
         }
     }
 
-    // 模型不支持工具调用时，搜索和 MCP 工具都不会生效，提醒一下
+    // 模型不支持工具调用时，搜索、MCP 和 SSH 工具都不会生效，提醒一下
     private fun warnIfToolsUnavailable(turn: ChatTurnContext, conversationId: Uuid) {
         if (ModelAbility.TOOL in turn.model.abilities) return
         if (shouldUseExternalWebSearch(turn.assistant, turn.model) ||
-            mcpManager.getAllAvailableTools(turn.assistant).isNotEmpty()
+            mcpManager.getAllAvailableTools(turn.assistant).isNotEmpty() ||
+            turn.tools.any { it.name == SSH_EXEC_TOOL }
         ) {
             addError(
                 IllegalStateException(context.getString(R.string.tools_warning)),
@@ -1211,6 +1215,28 @@ class ChatService(
                     latest.copy(assistants = latest.assistants.map { if (it.id == assistant.id) assistant else it })
                 }
             }
+        }
+    }
+
+    /**
+     * 更新当前会话的 SSH 授权连接：纯会话级，绝不写回助手默认配置。
+     * 未落库的新会话仅保存在内存草稿里，发出第一条消息时一并固定到会话配置。
+     */
+    suspend fun updateChatSshConnections(
+        conversationId: Uuid,
+        update: (Set<Uuid>) -> Set<Uuid>,
+    ) {
+        withLoadedSession(conversationId) { session ->
+            session.updateMetadata(
+                transform = { conversation ->
+                    conversation.withSshConnectionIds(update(conversation.sshConnectionIds))
+                },
+                persist = { updated ->
+                    if (updated.config != null) {
+                        conversationRepo.updateConversationConfig(updated)
+                    }
+                },
+            )
         }
     }
 

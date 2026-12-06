@@ -229,6 +229,7 @@ class ChatVM(
     // 流式输出时会话每个 chunk 都在变，助手和模型只取决于下面这几个字段
     private val configuredConversation = conversation.distinctUntilChanged { old, new ->
         old.assistantId == new.assistantId && old.config == new.config &&
+            old.draftSshConnectionIds == new.draftSshConnectionIds &&
             old.modeInjectionIds == new.modeInjectionIds && old.lorebookIds == new.lorebookIds
     }
 
@@ -303,6 +304,18 @@ class ChatVM(
     fun updateAssistant(assistant: Assistant) {
         viewModelScope.launch {
             chatService.updateChatAssistant(_conversationId) { assistant }
+        }
+    }
+
+    // 切换当前会话的 SSH 授权（纯会话级，在 session 锁内基于最新集合原子更新，避免连点互相覆盖）
+    fun toggleSshConnection(connectionId: Uuid, enabled: Boolean, extantIds: Set<Uuid>? = null) {
+        viewModelScope.launch {
+            chatService.updateChatSshConnections(_conversationId) { current ->
+                val next = current.toMutableSet()
+                if (enabled) next.add(connectionId) else next.remove(connectionId)
+                if (extantIds != null) next.retainAll(extantIds)
+                next
+            }
         }
     }
 

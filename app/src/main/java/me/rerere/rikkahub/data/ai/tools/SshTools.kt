@@ -22,7 +22,10 @@ import me.rerere.rikkahub.data.repository.SshConnectionRepository
 import me.rerere.rikkahub.data.repository.SshFingerprintNotTrustedException
 import me.rerere.rikkahub.data.repository.SshRevisionMismatchException
 import me.rerere.rikkahub.data.ssh.SshConnectionInfo
+import me.rerere.ssh.SshAuthException
 import me.rerere.ssh.SshCommandResult
+import me.rerere.ssh.SshConnectException
+import me.rerere.ssh.SshHostKeyMismatchException
 import kotlin.uuid.Uuid
 
 const val SSH_LIST_CONNECTIONS_TOOL = "ssh_list_connections"
@@ -357,6 +360,10 @@ private fun sanitizedSshError(e: Exception): String = when (e) {
     is SshRevisionMismatchException ->
         "connection changed since it was listed; run ssh_list_connections again for the new revision"
     is SshFingerprintNotTrustedException -> "connection host key is not trusted; the user must confirm the fingerprint"
+    is SshAuthException -> "ssh execution failed: authentication failed (check username, password or private key)"
+    is SshHostKeyMismatchException ->
+        "ssh execution failed: server host key mismatch (re-verify the fingerprint in SSH settings)"
+    is SshConnectException -> "ssh execution failed: cannot reach server (check host, port and network)"
     else -> "ssh execution failed: ${e.javaClass.simpleName}"
 }
 

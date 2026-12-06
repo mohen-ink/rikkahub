@@ -36,6 +36,9 @@ data class Conversation(
     val workspaceCwd: String? = null,
     // 所属文件夹（助手内分组），null 表示未归入任何文件夹
     val folderId: Uuid? = null,
+    // 未落库新会话的临时 SSH 授权：纯会话级，不写入助手，首次落库时固定进 config
+    @Transient
+    val draftSshConnectionIds: Set<Uuid> = emptySet(),
     @Transient
     val newConversation: Boolean = false
 ) {

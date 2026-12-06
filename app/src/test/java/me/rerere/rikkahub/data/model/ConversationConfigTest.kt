@@ -33,7 +33,6 @@ class ConversationConfigTest {
         enabledSkills = setOf("skill"),
         modeInjectionIds = setOf(injection),
         lorebookIds = setOf(lorebook),
-        sshConnectionIds = setOf(sshConnection),
     )
 
     private fun settings(assistant: Assistant = this.assistant) = Settings(
@@ -72,7 +71,7 @@ class ConversationConfigTest {
                 mcpServers = setOf(mcpServer),
                 workspaceId = workspace,
                 enabledSkills = setOf("skill"),
-                sshConnectionIds = setOf(sshConnection),
+                sshConnectionIds = emptySet(),
             ),
             bound.config,
         )
@@ -230,19 +229,41 @@ class ConversationConfigTest {
     }
 
     @Test
-    fun `ssh authorization stays on the bound conversation`() {
-        val bound = conversation().bindConfig(settings())
-        val changed = assistant.copy(sshConnectionIds = emptySet())
+    fun `ssh authorization is purely conversation-level and never leaks across conversations`() {
+        // 即使旧版本助手设置里残留了 sshConnectionIds，新会话默认也不继承
+        val legacySettings = settings(assistant.copy(sshConnectionIds = setOf(sshConnection)))
+        val freshA = conversation()
+        val freshB = conversation()
+        assertEquals(emptySet<Uuid>(), legacySettings.getAssistantOf(freshA).sshConnectionIds)
+        assertEquals(emptySet<Uuid>(), freshA.bindConfig(legacySettings).config?.sshConnectionIds)
 
-        // 会话已固定授权集, 助手侧撤销不影响这个会话; 工具执行时再校验连接是否仍存在
-        assertEquals(setOf(sshConnection), settings(changed).getAssistantOf(bound).sshConnectionIds)
-        // 会话侧改动也只留在会话上, 不写回助手
-        val conversation = bound.withAssistantUpdate(
-            settings().getAssistantOf(bound).copy(sshConnectionIds = setOf(Uuid.random())),
+        // 新会话未落库前勾选 SSH 只留在当前草稿会话，不影响其他新会话，也不写回助手
+        val draftWithSsh = freshA.withSshConnectionIds(setOf(sshConnection))
+        assertEquals(setOf(sshConnection), settings().getAssistantOf(draftWithSsh).sshConnectionIds)
+        assertEquals(emptySet<Uuid>(), settings().getAssistantOf(freshB).sshConnectionIds)
+
+        // 草稿会话首次落库时把临时勾选固定进 config 并清空草稿字段
+        val bound = draftWithSsh.bindConfig(settings())
+        assertEquals(setOf(sshConnection), bound.config?.sshConnectionIds)
+        assertEquals(emptySet<Uuid>(), bound.draftSshConnectionIds)
+        assertEquals(setOf(sshConnection), settings().getAssistantOf(bound).sshConnectionIds)
+
+        // 聊天页通用更新路径也绝不能把 sshConnectionIds 写回助手
+        val viaUpdate = freshA.withAssistantUpdate(
+            settings().getAssistantOf(freshA).copy(sshConnectionIds = setOf(sshConnection)),
             settings(),
         )
-        assertEquals(1, conversation.config?.sshConnectionIds?.size)
-        assertEquals(setOf(sshConnection), assistant.sshConnectionIds)
+        assertEquals(setOf(sshConnection), viaUpdate.draftSshConnectionIds)
+        val storedAfterUnstarted = settings().getAssistantOf(freshA)
+            .copy(sshConnectionIds = setOf(sshConnection))
+            .withoutConversationFields(freshA, assistant)
+        assertEquals(emptySet<Uuid>(), storedAfterUnstarted.sshConnectionIds)
+
+        // 已固定会话内增减 SSH 只影响本会话，不写回助手
+        val otherSsh = Uuid.random()
+        val boundUpdated = bound.withSshConnectionIds(setOf(otherSsh))
+        assertEquals(setOf(otherSsh), boundUpdated.config?.sshConnectionIds)
+        assertEquals(emptySet<Uuid>(), assistant.sshConnectionIds)
     }
 
     @Test

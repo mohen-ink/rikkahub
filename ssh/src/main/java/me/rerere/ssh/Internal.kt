@@ -11,6 +11,30 @@ internal fun quotePosixPath(path: String): String {
     return "'" + path.replace("'", "'\\''") + "'"
 }
 
+/** 构造安全的 cd 目标参数，支持 `~` 和 `~/...` 展开家目录，其余一律单引号字面转义 */
+internal fun formatRemoteCdTarget(cwd: String): String {
+    require(!cwd.contains('\u0000')) { "cwd must not contain NUL" }
+    return when {
+        cwd == "~" -> "~"
+        cwd.startsWith("~/") -> {
+            val rest = cwd.removePrefix("~/")
+            if (rest.isEmpty()) "~" else "~/" + quotePosixPath(rest)
+        }
+        else -> quotePosixPath(cwd)
+    }
+}
+
+/** 把已信任的主机密钥算法排到协商列表最前，避免多密钥服务器下次协商出另一把密钥 */
+internal fun preferredHostKeyAlgorithms(expectedKeyType: String?, defaults: String): String {
+    val defaultList = defaults.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    val preferred = when (expectedKeyType?.trim()) {
+        null, "", "unknown" -> return defaultList.joinToString(",")
+        "ssh-rsa" -> listOf("rsa-sha2-512", "rsa-sha2-256", "ssh-rsa")
+        else -> listOf(expectedKeyType.trim())
+    }
+    return (preferred + defaultList).distinct().joinToString(",")
+}
+
 internal fun hostKeyFingerprint(hostKey: ByteArray): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(hostKey)
     val b64 = Base64.getEncoder().withoutPadding().encodeToString(digest)
@@ -62,6 +86,21 @@ internal class BoundedOutputBuffer(private val maxChars: Int) {
         }
         if (consumed == 0) return
         val text = String(chunk, 0, consumed, Charsets.UTF_8)
+        appendText(text)
+    }
+
+    @Synchronized
+    fun finish(): String {
+        if (carriedBytes.isNotEmpty()) {
+            val text = String(carriedBytes, Charsets.UTF_8)
+            carriedBytes = EMPTY_BYTES
+            appendText(text)
+        }
+        return buffer.toString()
+    }
+
+    private fun appendText(text: String) {
+        if (text.isEmpty()) return
         if (buffer.length + text.length <= maxChars) {
             buffer.append(text)
         } else {
@@ -74,23 +113,6 @@ internal class BoundedOutputBuffer(private val maxChars: Int) {
             buffer.append(text.takeLast(min(text.length, maxChars)))
             truncated = true
         }
-    }
-
-    @Synchronized
-    fun finish(): String {
-        if (carriedBytes.isNotEmpty()) {
-            val text = String(carriedBytes, Charsets.UTF_8)
-            carriedBytes = EMPTY_BYTES
-            val space = maxChars - buffer.length
-            if (text.length <= space) {
-                buffer.append(text)
-            } else {
-                buffer.setLength(0)
-                buffer.append(text.takeLast(maxChars))
-                truncated = true
-            }
-        }
-        return buffer.toString()
     }
 
     private fun utf8ConsumableLength(bytes: ByteArray): Int {

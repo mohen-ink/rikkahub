@@ -120,6 +120,18 @@ class InternalTest {
     }
 
     @Test
+    fun `BoundedOutputBuffer finish preserves existing tail when full with trailing incomplete utf8`() {
+        val buf = BoundedOutputBuffer(maxChars = 8)
+        // 填满 8 个字符后，末尾再跟半个多字节 UTF-8 字节（0xE2 0x82）
+        val bytes = "abcdefgh".toByteArray(Charsets.UTF_8) + byteArrayOf(0xE2.toByte(), 0x82.toByte())
+        buf.append(bytes, 0, bytes.size)
+        val out = buf.finish()
+        assertTrue(buf.truncated)
+        assertEquals(8, out.length)
+        assertTrue(out.startsWith("bcdefgh"))
+    }
+
+    @Test
     fun `buildRemoteCommand groups command under cd`() {
         val client = JschSshClient()
         assertEquals("plain", client.buildRemoteCommand("plain", null))
@@ -127,5 +139,24 @@ class InternalTest {
         assertTrue(built.startsWith("cd '/srv/it'\\''s' && {\n"))
         assertTrue(built.endsWith("\n}"))
         assertTrue(built.contains("echo hi ; ls"))
+
+        assertTrue(client.buildRemoteCommand("ls", "~").startsWith("cd ~ && {\n"))
+        assertTrue(client.buildRemoteCommand("ls", "~/my app").startsWith("cd ~/'my app' && {\n"))
+        assertTrue(client.buildRemoteCommand("ls", "~/").startsWith("cd ~ && {\n"))
+    }
+
+    @Test
+    fun `preferredHostKeyAlgorithms prioritizes pinned key type`() {
+        val defaults = "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+        assertEquals(
+            "ecdsa-sha2-nistp256,ssh-ed25519,rsa-sha2-512,rsa-sha2-256,ssh-rsa",
+            preferredHostKeyAlgorithms("ecdsa-sha2-nistp256", defaults),
+        )
+        assertEquals(
+            "rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-ed25519,ecdsa-sha2-nistp256",
+            preferredHostKeyAlgorithms("ssh-rsa", defaults),
+        )
+        assertEquals(defaults, preferredHostKeyAlgorithms("unknown", defaults))
+        assertEquals(defaults, preferredHostKeyAlgorithms(null, defaults))
     }
 }

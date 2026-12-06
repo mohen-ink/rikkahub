@@ -81,7 +81,9 @@ internal fun Settings.withoutInvalidReferences(): Settings {
                 // 过滤掉不存在的快捷消息 ID
                 quickMessageIds = assistant.quickMessageIds.filter { id ->
                     id in validQuickMessageIds
-                }.toSet()
+                }.toSet(),
+                // SSH 授权改为纯会话级，清理旧版本可能残留在助手设置里的默认授权
+                sshConnectionIds = emptySet(),
             )
         },
         ttsProviders = settings.ttsProviders.distinctBy { it.id },
