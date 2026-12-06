@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.di
 
 import android.content.Context
+import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -14,6 +15,7 @@ import me.rerere.rikkahub.data.repository.SshConnectionRepository
 import me.rerere.rikkahub.data.repository.TranslationHistoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.skills.SkillManager
+import me.rerere.rikkahub.data.sync.importer.DeepSeekMigrator
 import me.rerere.workspace.ProotShellRunner
 import me.rerere.workspace.RootfsInstaller
 import me.rerere.workspace.WorkspaceBindMount
@@ -103,10 +105,18 @@ val repositoryModule = module {
     }
 
     single {
+        ChatDraftStore(get(), get())
+    }
+
+    single {
         SkillManager(get(), get())
     }
 
     single {
         SshConnectionRepository(context = get())
+    }
+
+    single {
+        DeepSeekMigrator(get(), get(), get(), get())
     }
 }
