@@ -16,8 +16,8 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Text
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,35 +30,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
-import me.rerere.ui.toast.ToastType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Download01
-import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.useThrottle
-import me.rerere.rikkahub.utils.MohenRelease
 import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.rikkahub.utils.UpdateDownload
 import me.rerere.rikkahub.utils.UpdateInfo
-import org.koin.compose.koinInject
-import me.rerere.rikkahub.utils.Version
 import me.rerere.rikkahub.utils.onError
 import me.rerere.rikkahub.utils.onSuccess
 import me.rerere.rikkahub.utils.toLocalDateTime
+import me.rerere.ui.toast.ToastType
+import org.koin.compose.koinInject
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import kotlin.time.toJavaInstant
 
-@OptIn(ExperimentalTime::class)
 @Composable
 fun UpdateCard(state: UiState<UpdateInfo>) {
-    val updateChecker = koinInject<UpdateChecker>()
-    val context = LocalContext.current
-    val toaster = LocalToaster.current
     state.onError {
         Card {
             Column(
@@ -83,9 +76,8 @@ fun UpdateCard(state: UiState<UpdateInfo>) {
     state.onSuccess { info ->
         var showDetail by remember { mutableStateOf(false) }
         var dismissed by remember { mutableStateOf(false) }
-        val current = remember { MohenRelease.currentVersion(BuildConfig.VERSION_NAME) }
-        val latest = remember(info) { Version(info.version) }
-        if (latest > current && !dismissed) {
+        val isNewer = remember(info) { UpdateChecker.isNewerVersion(info) }
+        if (isNewer && !dismissed) {
             Card(
                 onClick = {
                     showDetail = true
@@ -125,66 +117,81 @@ fun UpdateCard(state: UiState<UpdateInfo>) {
             }
         }
         if (showDetail) {
-            val downloadHandler = useThrottle<UpdateDownload>(500) { item ->
-                updateChecker.downloadUpdate(context, item)
-                showDetail = false
-                toaster.show(context.getString(R.string.update_card_downloading), type = ToastType.Info)
-            }
-            ModalBottomSheet(
-                onDismissRequest = { showDetail = false },
-                sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            UpdateDetailSheet(info = info, onDismissRequest = { showDetail = false })
+        }
+    }
+}
+
+@OptIn(ExperimentalTime::class)
+@Composable
+fun UpdateDetailSheet(
+    info: UpdateInfo,
+    onDismissRequest: () -> Unit,
+) {
+    val updateChecker = koinInject<UpdateChecker>()
+    val context = LocalContext.current
+    val toaster = LocalToaster.current
+    val downloadHandler = useThrottle<UpdateDownload>(500) { item ->
+        updateChecker.downloadUpdate(context, item)
+        onDismissRequest()
+        toaster.show(context.getString(R.string.update_card_downloading), type = ToastType.Info)
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = info.version,
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = Instant.parse(info.publishedAt).toJavaInstant().toLocalDateTime(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            MarkdownBlock(
+                content = info.changelog,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(300.dp)
+                    .verticalScroll(rememberScrollState()),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            info.downloads.fastForEach { downloadItem ->
+                OutlinedCard(
+                    onClick = {
+                        downloadHandler(downloadItem)
+                    },
                 ) {
-                    Text(
-                        text = info.version,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = Instant.parse(info.publishedAt).toJavaInstant().toLocalDateTime(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    MarkdownBlock(
-                        content = info.changelog,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(300.dp)
-                            .verticalScroll(rememberScrollState()),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    info.downloads.fastForEach { downloadItem ->
-                        OutlinedCard(
-                            onClick = {
-                                downloadHandler(downloadItem)
-                            },
-                        ) {
-                            ListItem(
-                                headlineContent = {
-                                    Text(
-                                        text = downloadItem.name,
-                                    )
-                                },
-                                supportingContent = {
-                                    Text(
-                                        text = downloadItem.size
-                                    )
-                                },
-                                leadingContent = {
-                                    Icon(
-                                        imageVector = HugeIcons.Download01,
-                                        contentDescription = null
-                                    )
-                                }
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                text = downloadItem.name,
+                            )
+                        },
+                        supportingContent = {
+                            Text(
+                                text = downloadItem.size
+                            )
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = HugeIcons.Download01,
+                                contentDescription = null
                             )
                         }
-                    }
+                    )
                 }
             }
         }

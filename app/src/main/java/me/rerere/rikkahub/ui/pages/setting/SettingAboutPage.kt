@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -26,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,11 +43,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.center
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toOffset
+import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Code
 import me.rerere.hugeicons.stroke.Earth
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.Github
+import me.rerere.hugeicons.stroke.Refresh
 import me.rerere.hugeicons.stroke.SmartPhone01
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
@@ -53,22 +57,62 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
+import me.rerere.rikkahub.ui.components.ui.UpdateDetailSheet
 import me.rerere.rikkahub.ui.components.ui.drawAppLogo
 import me.rerere.rikkahub.ui.components.ui.logoMorphShape
 import me.rerere.rikkahub.ui.components.ui.rememberAppLogoLayers
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.MohenRelease
 import me.rerere.rikkahub.utils.SoundEffectPlayer
+import me.rerere.rikkahub.utils.UpdateChecker
+import me.rerere.rikkahub.utils.UpdateInfo
 import me.rerere.rikkahub.utils.openUrl
 import me.rerere.rikkahub.utils.plus
 import me.rerere.ui.easteregg.EmojiBurstHost
+import me.rerere.ui.toast.ToastType
+import org.koin.compose.koinInject
+
+private sealed interface ManualCheckState {
+    data object Idle : ManualCheckState
+    data object Checking : ManualCheckState
+    data object UpToDate : ManualCheckState
+    data class UpdateAvailable(val info: UpdateInfo) : ManualCheckState
+    data object Failed : ManualCheckState
+}
 
 @Composable
 fun SettingAboutPage() {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val context = LocalContext.current
     val navController = LocalNavController.current
+    val updateChecker = koinInject<UpdateChecker>()
+    val toaster = LocalToaster.current
+    val scope = rememberCoroutineScope()
+    var checkState by remember { mutableStateOf<ManualCheckState>(ManualCheckState.Idle) }
+    var updateSheetInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+
+    fun checkForUpdates() {
+        if (checkState == ManualCheckState.Checking) return
+        checkState = ManualCheckState.Checking
+        scope.launch {
+            updateChecker.checkUpdateManually().onSuccess { info ->
+                if (info != null && UpdateChecker.isNewerVersion(info)) {
+                    checkState = ManualCheckState.UpdateAvailable(info)
+                    updateSheetInfo = info
+                } else {
+                    checkState = ManualCheckState.UpToDate
+                    toaster.show(context.getString(R.string.about_page_check_update_latest), type = ToastType.Success)
+                }
+            }.onFailure { error ->
+                checkState = ManualCheckState.Failed
+                val message = error.message ?: context.getString(R.string.update_card_unknown_error)
+                toaster.show("${context.getString(R.string.update_card_check_failed)}: $message", type = ToastType.Error)
+            }
+        }
+    }
+
     val soundOptions = remember { listOf(R.raw.bingbingbing, R.raw.gangguan) }
     val soundEffectPlayer = remember(context) { SoundEffectPlayer(context) }
     DisposableEffect(soundEffectPlayer) {
@@ -191,6 +235,29 @@ fun SettingAboutPage() {
                             },
                             headlineContent = { Text(stringResource(R.string.about_page_version)) },
                         )
+                        if (!BuildConfig.IS_PLAY_STORE) {
+                            item(
+                                onClick = ::checkForUpdates,
+                                leadingContent = {
+                                    CardGroupIcon(HugeIcons.Refresh, containerColor = containerColor, contentColor = contentColor)
+                                },
+                                headlineContent = { Text(stringResource(R.string.about_page_check_update)) },
+                                supportingContent = {
+                                    val description = when (val state = checkState) {
+                                        ManualCheckState.Idle -> stringResource(R.string.about_page_check_update_desc)
+                                        ManualCheckState.Checking -> stringResource(R.string.about_page_check_update_checking)
+                                        ManualCheckState.UpToDate -> stringResource(R.string.about_page_check_update_latest)
+                                        is ManualCheckState.UpdateAvailable ->
+                                            stringResource(R.string.update_card_new_version_found, state.info.version)
+                                        ManualCheckState.Failed -> stringResource(R.string.update_card_check_failed)
+                                    }
+                                    Text(description)
+                                },
+                                trailingContent = if (checkState == ManualCheckState.Checking) {
+                                    { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) }
+                                } else null,
+                            )
+                        }
                         item(
                             leadingContent = { CardGroupIcon(HugeIcons.SmartPhone01, containerColor = containerColor, contentColor = contentColor) },
                             supportingContent = {
@@ -228,5 +295,8 @@ fun SettingAboutPage() {
             }
         }
     }
-}
 
+    updateSheetInfo?.let { info ->
+        UpdateDetailSheet(info = info, onDismissRequest = { updateSheetInfo = null })
+    }
+}

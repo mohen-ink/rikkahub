@@ -1,5 +1,9 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <resources>
+  <string name="about_page_check_update">检查更新</string>
+  <string name="about_page_check_update_checking">正在检查更新...</string>
+  <string name="about_page_check_update_desc">检查是否有可用的新版本</string>
+  <string name="about_page_check_update_latest">当前已是最新版本</string>
   <string name="about_page_github">Github</string>
   <string name="about_page_license">License</string>
   <string name="about_page_system">系统</string>

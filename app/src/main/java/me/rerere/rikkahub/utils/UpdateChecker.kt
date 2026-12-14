@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Environment
 import android.widget.Toast
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import me.rerere.common.http.await
@@ -51,6 +53,16 @@ class UpdateChecker(
         .flatMapLatest { enabled ->
             if (enabled) updateState else flowOf(UiState.Loading)
         }
+
+    suspend fun checkUpdateManually(): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+        try {
+            Result.success(fetchUpdate())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
 
     private fun checkUpdate(): Flow<UiState<UpdateInfo>> = flow {
         emit(UiState.Loading)
@@ -112,6 +124,11 @@ class UpdateChecker(
             Toast.makeText(context, "Failed to update", Toast.LENGTH_SHORT).show()
             context.openUrl(download.url) // 跳转到下载页面
         }
+    }
+
+    companion object {
+        fun isNewerVersion(info: UpdateInfo, currentVersionName: String = BuildConfig.VERSION_NAME): Boolean =
+            Version(info.version) > MohenRelease.currentVersion(currentVersionName)
     }
 }
 
